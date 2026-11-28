@@ -6,14 +6,14 @@ Offline English → Vietnamese meeting captions for Windows, with a Vietnamese �
 
 ## Get started
 
-1. Download `ClearBridge-0.1.0-windows-x64.zip` from Releases. Choose the Windows asset rather than GitHub’s automatically generated source archive.
+1. Download `ClearBridge-0.1.1-windows-x64.zip` from Releases. Choose the Windows asset rather than GitHub’s automatically generated source archive.
 2. Extract the whole archive and launch `ClearBridge.exe`. Keep `_internal` and `models` next to the executable. The models are included.
 3. Open Settings with the gear icon, select the output device your meeting app uses, and click **Start translation**. ClearBridge receives all audio played through that Windows device.
 
 Use Windows 10 or 11, x64, with the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) installed. The initial executable is unsigned. GitHub Releases includes `SHA256SUMS.txt` so you can verify the download.
 
 ```powershell
-Get-FileHash .\ClearBridge-0.1.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\ClearBridge-0.1.1-windows-x64.zip -Algorithm SHA256
 ```
 
 ## What it does
@@ -30,7 +30,7 @@ Captions are machine generated. Check names, numbers, and important details agai
 
 Meeting audio, caption translation, reply suggestions, and ordinary text translation run locally. No API key or account is needed for these features. The app does not save recordings. Caption drafts and settings are stored under `%LOCALAPPDATA%\ClearBridge`; exports can be saved wherever you choose.
 
-To opt in to online text translation, open **Settings → Connect OpenAI API**, enter an [OpenAI Platform API key](https://platform.openai.com/api-keys) from your own project, and select **Test and connect**. The key is masked and kept in memory for this app session. When you select **Translate with OpenAI**, the app sends the text in the Vietnamese input box to OpenAI over HTTPS using `gpt-4.1-mini`. The app does not send meeting audio, meeting transcripts, or drafts through this integration. API usage is billed to the project that owns the key, and the feature requires internet access. See [OpenAI API pricing](https://openai.com/api/pricing/) and [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data).
+To opt in to online text translation, open **Settings → Connect OpenAI API**, enter an [OpenAI Platform API key](https://platform.openai.com/api-keys) from your own project, and select **Test and connect**. By default the masked key lives only in memory. Select **Remember API key on this PC** to save it in the current user's Windows Credential Manager. Uncheck the switch to remove the saved key. When you select **Translate with OpenAI**, the app sends the text in the Vietnamese input box to OpenAI over HTTPS using `gpt-4.1-mini`. The app does not send meeting audio, meeting transcripts, or drafts through this integration. API usage is billed to the project that owns the key, and the feature requires internet access. See [OpenAI API pricing](https://openai.com/api/pricing/) and [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data).
 
 ## Build from source
 

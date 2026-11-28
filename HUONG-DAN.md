@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng ClearBridge
 
-1. Tải `ClearBridge-0.1.0-windows-x64.zip` từ [GitHub Releases](https://github.com/vietduy16072004/ClearBridge/releases/latest).
+1. Tải `ClearBridge-0.1.1-windows-x64.zip` từ [GitHub Releases](https://github.com/vietduy16072004/ClearBridge/releases/latest).
 2. Giải nén toàn bộ file ZIP và mở `ClearBridge.exe`. Giữ hai thư mục `_internal` và `models` cạnh file chạy. Gói tải đã có sẵn mô hình offline.
 3. Bấm bánh răng để vào **Cài đặt**, chọn đúng loa hoặc tai nghe đang phát âm thanh cuộc họp rồi bấm **Bắt đầu dịch**.
 
@@ -12,7 +12,7 @@ Rê chuột lên câu hỏi có dấu **Gợi ý trả lời** để xem gợi �
 
 ## Kết nối OpenAI API tùy chọn
 
-Mặc định, dịch cuộc họp và dịch văn bản đều chạy offline. Nếu muốn dịch văn bản qua OpenAI, vào **Cài đặt → Kết nối OpenAI API**, nhập [API key OpenAI Platform](https://platform.openai.com/api-keys) của bạn và bấm **Kiểm tra và kết nối**. Ứng dụng chỉ giữ khóa trong phiên đang mở.
+Mặc định, dịch cuộc họp và dịch văn bản đều chạy offline. Nếu muốn dịch văn bản qua OpenAI, vào **Cài đặt → Kết nối OpenAI API**, nhập [API key OpenAI Platform](https://platform.openai.com/api-keys) của bạn và bấm **Kiểm tra và kết nối**. Khóa mặc định chỉ giữ trong phiên đang mở. Bật **Ghi nhớ API key trên máy này** để lưu khóa trong Windows Credential Manager của bạn. Bỏ chọn để xóa khóa đã lưu.
 
 Chỉ khi bấm **Dịch qua OpenAI**, app mới gửi nội dung trong ô nhập tiếng Việt đến OpenAI. Tính năng này cần Internet và phí API được tính vào dự án của bạn nếu có. Phụ đề cuộc họp vẫn xử lý trên máy. Dùng **Ngắt kết nối** để bỏ khóa khỏi phiên hiện tại.
 

@@ -567,6 +567,7 @@ class MainWindow(W.QMainWindow):
         self.api_connection = OpenAIConnection()
         self.api_connection.changed.connect(self.written.refresh_connection)
         self.api_connection.idle.connect(self.close_after_connection)
+        self.written.refresh_connection()
         layout.addWidget(self.api_connection)
         close = W.QPushButton('Đóng')
         close.setObjectName('primary')
