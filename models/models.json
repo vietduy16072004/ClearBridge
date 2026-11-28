@@ -1,0 +1,11 @@
+{
+  "asr_repo": "Systran/faster-whisper-small",
+  "asr_revision": "536b0662742c02347bc0e980a01041f333bce120",
+  "translation_repo": "Helsinki-NLP/opus-mt-en-vi",
+  "translation_revision": "989c9fb9ec63987901022baf0182dcec3e149be6",
+  "quantization": "int8",
+  "fast_asr_repo": "Systran/faster-whisper-base.en",
+  "fast_asr_revision": "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
+  "reverse_translation_repo": "Helsinki-NLP/opus-mt-vi-en",
+  "reverse_translation_revision": "c8d2853e77f5fae31124d993e0b35176b1c8914e"
+}

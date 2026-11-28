@@ -1,0 +1,5 @@
+ctranslate2==4.8.1
+transformers==4.48.3
+torch==2.10.0
+sentencepiece==0.2.1
+sacremoses==0.2.0

@@ -1,0 +1,46 @@
+ClearBridge source code is distributed under GPL-3.0. The Windows archive also
+contains upstream components, each under its own license. The accompanying
+licenses directory contains the notices included with the pinned dependencies.
+The build scripts and the matching ClearBridge sources are available alongside
+the Windows archive on its GitHub Release page.
+
+User interface
+  PyQt5 5.15.11 (GPL-3.0), source distribution for the exact version:
+  https://pypi.org/project/PyQt5/5.15.11/#files
+  PyQt5 SIP 12.20.1 (GPL-3.0 and upstream terms), source distribution:
+  https://pypi.org/project/PyQt5-sip/12.20.1/#files
+  Qt 5.15.2 (upstream LGPL-3.0/GPL terms apply by component):
+  https://download.qt.io/archive/qt/5.15/5.15.2/single/
+  Qt binaries are dynamically loaded from _internal/PyQt5.
+
+Speech recognition and translation
+  OpenAI Whisper (MIT), converted for CTranslate2 by SYSTRAN:
+  https://github.com/openai/whisper
+  https://huggingface.co/Systran/faster-whisper-base.en
+  https://huggingface.co/Systran/faster-whisper-small
+  Faster Whisper 1.2.1 (MIT): https://github.com/SYSTRAN/faster-whisper/tree/v1.2.1
+  The frozen build makes the PyAV import optional because ClearBridge supplies
+  PCM arrays. The change is recorded in scripts/build_windows.py. PyAV is a
+  source-development dependency and is not included in the Windows download.
+  Silero VAD (MIT), bundled by Faster Whisper: https://github.com/snakers4/silero-vad
+  Helsinki-NLP OPUS-MT (Apache-2.0), converted to CTranslate2 INT8:
+  https://huggingface.co/Helsinki-NLP/opus-mt-en-vi
+  https://huggingface.co/Helsinki-NLP/opus-mt-vi-en
+  Exact model revisions are recorded in models/models.json.
+  CTranslate2 4.8.1 (MIT): https://github.com/OpenNMT/CTranslate2
+  SentencePiece 0.2.1 (Apache-2.0): https://github.com/google/sentencepiece
+
+Runtime
+  Python 3.12 (PSF license): https://www.python.org/downloads/release/python-31210/
+  PyInstaller 6.22.3 (GPL with bootloader exception):
+  https://github.com/pyinstaller/pyinstaller
+  PyAudioWPatch / PyAudio / PortAudio (MIT): https://github.com/s0d3s/PyAudioWPatch
+  NumPy and SciPy (BSD): https://numpy.org/ and https://scipy.org/
+  ONNX Runtime (MIT): https://github.com/microsoft/onnxruntime
+  python-docx (MIT): https://github.com/python-openxml/python-docx
+  markdown-it-py (MIT): https://github.com/executablebooks/markdown-it-py
+  Send2Trash (BSD): https://github.com/arsenetar/send2trash
+  pywin32: https://github.com/mhammond/pywin32
+
+The Windows system runtimes are obtained from Windows or from the Microsoft
+Visual C++ Redistributable. Segoe UI is loaded from the local system fonts.
