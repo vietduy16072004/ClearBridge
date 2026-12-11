@@ -1,6 +1,11 @@
 # Changelog
 
-ClearBridge uses [Semantic Versioning](https://semver.org/). The `0.x` series covers initial public development.
+The Windows app version stays at `0.1.5` for future updates. Release notes record changes and identify each updated build by source commit.
+
+## 0.1.5
+
+- Expand the names field to the full width of Settings with automatic line wrapping and scrolling. Enter one name per line or use commas. The editor preserves previously saved names.
+- Start with an empty names list on fresh installs.
 
 ## 0.1.4
 

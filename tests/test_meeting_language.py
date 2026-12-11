@@ -6,7 +6,8 @@ import numpy as np
 
 from core import AudioBuffer, LocalModels, Pipeline
 from meeting_language import (clean_recognized_segment, normalize_recognized_names, prefer_neutral_address,
-                              prepare_meeting_english, refine_meeting_vietnamese, reply_options)
+                              prepare_meeting_english, protected_names, recognized_name_matches,
+                              refine_meeting_vietnamese, reply_options)
 
 
 class MeetingAddressTests(unittest.TestCase):
@@ -106,6 +107,13 @@ class MeetingReplyTests(unittest.TestCase):
 
 
 class SpeechRecognitionTests(unittest.TestCase):
+    def test_no_names_are_configured_by_default(self):
+        names = protected_names()
+        text = 'Dewey, can you check it?'
+        self.assertEqual(names, ())
+        self.assertEqual(normalize_recognized_names(text, names), text)
+        self.assertEqual(list(recognized_name_matches(text, names)), [])
+
     def test_noises_and_long_loops_are_removed(self):
         for sample in ('Um, uh, hmm.', 'Ờ, ừm.', ', '.join(['Duy'] * 32) + ', D',
                        'Thank you. ' * 6):

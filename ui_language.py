@@ -27,7 +27,7 @@ ENGLISH = {
     'Tên riêng cần giữ': 'Names to preserve',
     'Ví dụ: Project Atlas, invoice, deployment, API': 'Example: Project Atlas, invoice, deployment, API',
     'Gợi ý thuật ngữ, tên sản phẩm và từ viết tắt cho nhận dạng giọng nói.': 'Help speech recognition with terms, product names, and abbreviations.',
-    'Giữ cách viết tên khi nhận dạng được. Ngăn cách các tên bằng dấu phẩy.': 'Preserve the spelling of recognized names. Separate names with commas.',
+    'Ngăn cách các tên bằng dấu phẩy hoặc xuống dòng.': 'Separate names with commas or new lines.',
     'Tăng độ nhạy với giọng nhỏ': 'Boost quiet voices',
     'Tăng âm có giới hạn và giảm ngưỡng phát hiện giọng nói. Có thể nhạy hơn với tiếng nền.': 'Boost quiet speech and lower the detection threshold. This may pick up more background noise.',
     'Mở cửa sổ phụ đề nổi': 'Show floating captions',

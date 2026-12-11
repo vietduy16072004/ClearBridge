@@ -22,7 +22,7 @@ This downloads the pinned public model revisions. Whisper weights are copied; He
 .\.venv\Scripts\python.exe scripts\package_windows.py
 ```
 
-The release archive and SHA-256 checksum are assembled in `release`. `version.py` supplies the app version, Windows file metadata, and archive name. For a new release, update `version.py`, changelog and download instructions, then build and tag the corresponding commit as `vMAJOR.MINOR.PATCH`.
+The release archive and SHA-256 checksum are assembled in `release`. Keep `VERSION` in `version.py` at `0.1.5` for future updates so the app, Windows file metadata, and archive name all use the same version. Record each updated build's source commit and changes in the release notes, and regenerate the SHA-256 checksum whenever the Windows ZIP changes.
 
 The frozen build omits the PyAV/FFmpeg file decoder because live capture supplies local PCM sample arrays. The build script makes that optional-import patch in a temporary copy of Faster Whisper and includes the exact modification here. The installed Python dependency is left intact. The portable package uses Windows system libraries and the official Microsoft redistributable installed on the user's computer.
 

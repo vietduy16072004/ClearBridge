@@ -264,7 +264,7 @@ class TextTranslator:
         text = text.strip()
         return self._decode_options(text, 1)[0] if any(c.isalnum() for c in text) else text
 
-    def translate(self, text, names=('Duy',)):
+    def translate(self, text, names=()):
         text = unicodedata.normalize('NFC', text)
         key = (text, names)
         if key in self.cache:
@@ -320,7 +320,7 @@ class LocalModels:
         self.text_model = TextTranslator('en-vi')
         self.cache = self.text_model.cache
 
-    def recognize(self, audio, prompt='', names=('Duy',)):
+    def recognize(self, audio, prompt='', names=()):
         segments, _ = self.asr.transcribe(
             audio, language='en', task='transcribe', beam_size=1, best_of=1,
             temperature=0, condition_on_previous_text=False, vad_filter=False,
@@ -344,7 +344,7 @@ class LocalModels:
                      sum(score for _, score, _ in items) / len(items) < -0.7)
         return normalize_recognized_names(text, names), uncertain
 
-    def translate(self, text, names=('Duy',), recent=()):
+    def translate(self, text, names=(), recent=()):
         prepared = prepare_meeting_english(text, recent)
         result = self.text_model.translate(prepared, translation_terms(prepared, names))
         return refine_meeting_vietnamese(prepared, result, recent)
