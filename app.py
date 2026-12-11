@@ -334,7 +334,7 @@ class MainWindow(W.QMainWindow):
     def save_settings(self):
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
-            data = {'hints': self.hints.text(), 'names': self.names.text(), 'quiet': self.quiet.isChecked(),
+            data = {'hints': self.hints.text(), 'names': self.names.toPlainText(), 'quiet': self.quiet.isChecked(),
                     'mode': self.mode.currentIndex(), 'device': self.device.currentText(),
                     'draft_minutes': self.draft_minutes.value(), 'ui_language': ui_language.language,
                     'written_visible': self.toggle_text.isChecked(), 'always_on_top': self.pin.isChecked()}
@@ -399,7 +399,7 @@ class MainWindow(W.QMainWindow):
         meeting = W.QWidget()
         meeting.setMinimumWidth(310)
         split.addWidget(meeting)
-        self.written = WrittenTranslator(lambda: self.names.text(), lambda: self.api_connection.key)
+        self.written = WrittenTranslator(lambda: self.names.toPlainText(), lambda: self.api_connection.key)
         self.written.idle.connect(self.close_after_translation)
         split.addWidget(self.written)
         self.written.setVisible(self.toggle_text.isChecked())
@@ -509,9 +509,19 @@ class MainWindow(W.QMainWindow):
         layout = W.QVBoxLayout(self.settings_window)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(16)
+        scroll = W.QScrollArea()
+        scroll.setFrameShape(W.QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        content = W.QWidget()
+        content_layout = W.QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(16)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
         heading = W.QLabel('Cài đặt')
         heading.setStyleSheet('font-size: 23px; font-weight: 700;')
-        layout.addWidget(heading)
+        content_layout.addWidget(heading)
         panel = W.QFrame()
         panel.setObjectName('panel')
         grid = W.QGridLayout(panel)
@@ -531,23 +541,29 @@ class MainWindow(W.QMainWindow):
         self.mode.addItems(['Nhanh · phụ đề liên tục', 'Kỹ hơn · dịch khi ngắt câu'])
         self.mode.setCurrentIndex(int(self.settings.get('mode', 0)))
         grid.addWidget(self.mode, 1, 2)
-        grid.addWidget(W.QLabel('Từ vựng gợi ý'), 2, 0, 1, 2)
-        grid.addWidget(W.QLabel('Tên riêng cần giữ'), 2, 2)
+        grid.addWidget(W.QLabel('Từ vựng gợi ý'), 2, 0, 1, 3)
         self.hints = W.QLineEdit(self.settings.get('hints', ''))
         self.hints.setMaxLength(500)
         self.hints.setPlaceholderText('Ví dụ: Project Atlas, invoice, deployment, API')
         self.hints.setToolTip('Gợi ý thuật ngữ, tên sản phẩm và từ viết tắt cho nhận dạng giọng nói.')
-        grid.addWidget(self.hints, 3, 0, 1, 2)
-        self.names = W.QLineEdit(self.settings.get('names', 'Duy'))
-        self.names.setMaxLength(500)
-        self.names.setPlaceholderText('Duy, Nguyễn, Linh')
-        self.names.setToolTip('Giữ cách viết tên khi nhận dạng được. Ngăn cách các tên bằng dấu phẩy.')
+        grid.addWidget(self.hints, 3, 0, 1, 3)
+        names_label = W.QLabel('Tên riêng cần giữ')
+        self.names = W.QPlainTextEdit(self.settings.get('names', ''))
+        self.names.setAccessibleName('Tên riêng cần giữ')
+        self.names.setMinimumHeight(94)
+        self.names.setTabChangesFocus(True)
+        self.names.setLineWrapMode(W.QPlainTextEdit.WidgetWidth)
+        self.names.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.names.setPlaceholderText('Linh, Minh, Alex')
+        self.names.setToolTip('Ngăn cách các tên bằng dấu phẩy hoặc xuống dòng.')
+        names_label.setBuddy(self.names)
+        grid.addWidget(names_label, 4, 0, 1, 3)
         self.names.textChanged.connect(self.written.on_edit)
-        grid.addWidget(self.names, 3, 2)
+        grid.addWidget(self.names, 5, 0, 1, 3)
         self.quiet = W.QCheckBox('Tăng độ nhạy với giọng nhỏ')
         self.quiet.setChecked(self.settings.get('quiet', True))
         self.quiet.setToolTip('Tăng âm có giới hạn và giảm ngưỡng phát hiện giọng nói. Có thể nhạy hơn với tiếng nền.')
-        grid.addWidget(self.quiet, 4, 0, 1, 2)
+        grid.addWidget(self.quiet, 6, 0, 1, 3)
         autosave = W.QHBoxLayout()
         autosave_label = W.QLabel('Tự lưu bản tạm mỗi')
         self.draft_minutes = W.QSpinBox()
@@ -561,7 +577,8 @@ class MainWindow(W.QMainWindow):
         self.draft_feedback = W.QLabel('')
         self.draft_feedback.setObjectName('muted')
         autosave.addWidget(self.draft_feedback, 1)
-        grid.addLayout(autosave, 5, 0, 1, 3)
+        grid.addLayout(autosave, 7, 0, 1, 3)
+        grid.setRowStretch(5, 1)
         grid.setColumnStretch(0, 3)
         grid.setColumnStretch(1, 0)
         grid.setColumnStretch(2, 2)
@@ -579,17 +596,19 @@ class MainWindow(W.QMainWindow):
         interface.addWidget(language_label)
         interface.addWidget(self.interface_language)
         interface.addStretch()
-        layout.addLayout(interface)
-        layout.addWidget(panel)
+        content_layout.addLayout(interface)
+        content_layout.addWidget(panel, 1)
         self.api_connection = OpenAIConnection()
         self.api_connection.changed.connect(self.written.refresh_connection)
         self.api_connection.idle.connect(self.close_after_connection)
         self.written.refresh_connection()
-        layout.addWidget(self.api_connection)
+        content_layout.addWidget(self.api_connection)
         close = W.QPushButton('Đóng')
         close.setObjectName('primary')
         close.clicked.connect(self.settings_window.close)
         layout.addWidget(close, alignment=QtCore.Qt.AlignRight)
+        screen_height = self.screen().availableGeometry().height()
+        self.settings_window.resize(705, min(780, screen_height - 36))
         self.settings_window.finished.connect(lambda _: self.save_settings())
 
     def open_settings(self):
@@ -652,7 +671,7 @@ class MainWindow(W.QMainWindow):
         set_text(self.draft_feedback, '')
         self.worker = Worker(self.device.currentData(), self.hints.text(),
                              self.quiet.isChecked(), self.mode.currentIndex() == 0, self.models,
-                             self.names.text())
+                             self.names.toPlainText())
         self.worker.status.connect(self.show_status)
         self.worker.error.connect(self.show_error)
         self.worker.caption.connect(self.on_caption)
@@ -920,10 +939,10 @@ def main():
             assert 'invoice' in text.lower() and 'deployment' in text.lower(), text
             assert 'hóa đơn' in translation.lower() and 'triển khai' in translation.lower(), translation
             from core import TextTranslator
-            reverse = TextTranslator('vi-en').translate('Duy sẽ kiểm tra lỗi vào ngày mai.')
-            assert 'Duy' in reverse and 'tomorrow' in reverse.lower(), reverse
+            reverse = TextTranslator('vi-en').translate('Linh sẽ kiểm tra lỗi vào ngày mai.', ('Linh',))
+            assert 'Linh' in reverse and 'tomorrow' in reverse.lower(), reverse
             assert not window.windowIcon().pixmap(32, 32).isNull()
-            idiom = model.translate("So I was just hit it like three times already and we don't get it.")
+            idiom = model.translate('I already hit it twice and got the same error.')
             assert 'thử' in idiom and 'uống' not in idiom, idiom
             options = reply_options('How should we fix it?', ['The API endpoint is failing.'])
             assert options and 'failing request' in options[0][1], options

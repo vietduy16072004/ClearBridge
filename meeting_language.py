@@ -8,13 +8,15 @@ from itertools import chain
 def protected_names(raw=''):
     entries = (unicodedata.normalize('NFC', part.strip()) for part in re.split(r'[,;\n]', raw))
     names = {}
-    for name in chain(('Duy',), entries):
+    for name in entries:
         if name and len(name) <= 60:
             names.setdefault(name.casefold(), name)
     return tuple(names.values())[:20]
 
 
 def name_pattern(names):
+    if not names:
+        return re.compile(r'(?!)')
     return re.compile(r'(?<!\w)(?:' + '|'.join(re.escape(n) for n in sorted(names, key=len, reverse=True))
                       + r')(?!\w)', re.I)
 
