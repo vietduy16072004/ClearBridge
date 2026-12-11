@@ -13,7 +13,10 @@ import time
 import unicodedata
 from pathlib import Path
 from paths import HOME_DIR
-from meeting_language import name_pattern, normalize_recognized_names, prepare_meeting_english, protected_names
+from meeting_language import (clean_recognized_segment, name_pattern, normalize_recognized_names,
+                              prefer_neutral_address, prepare_meeting_english, prepare_written_vietnamese,
+                              protected_names, recognized_name_matches, refine_meeting_vietnamese,
+                              refine_written_english, speech_hotwords, translation_terms)
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 os.environ['TRANSFORMERS_OFFLINE'] = '1'
@@ -25,7 +28,11 @@ from scipy.signal import resample_poly
 
 RATE = 16000
 ROOT = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-MODELS = ROOT / 'models' if (ROOT / 'models').exists() else HOME_DIR / 'models'
+
+
+def model_directory(name):
+    bundled = ROOT / 'models' / name
+    return bundled if (bundled / 'model.bin').is_file() else HOME_DIR / 'models' / name
 
 
 @dataclasses.dataclass
@@ -197,7 +204,7 @@ def split_sentences(text):
 class TextTranslator:
     def __init__(self, direction):
         import sentencepiece as spm
-        model = MODELS / direction
+        model = model_directory(direction)
         if not (model / 'model.bin').is_file():
             raise RuntimeError(f'Thiếu mô hình {direction} trong thư mục models của ClearBridge.')
         self.engine = ctranslate2.Translator(str(model), device='cpu', compute_type='int8',
@@ -208,19 +215,23 @@ class TextTranslator:
         self.language_token = ['>>vie<<'] if direction == 'en-vi' else []
         self.cache = collections.OrderedDict()
 
-    def _decode(self, text):
+    def _decode_options(self, text, count):
         pieces = self.language_token + self.source_sp.encode(text, out_type=str) + ['</s>']
         encoded = [token if token in self.vocab else '<unk>' for token in pieces]
-        result = self.engine.translate_batch([encoded], beam_size=3, max_input_length=512,
-                                             max_decoding_length=384)[0].hypotheses[0]
-        return self.target_sp.decode([x for x in result if x not in ['</s>', '<pad>', '>>vie<<']]).strip()
+        result = self.engine.translate_batch([encoded], beam_size=3 if count == 1 else 5,
+                                             num_hypotheses=count, max_input_length=512,
+                                             max_decoding_length=384)[0].hypotheses
+        decoded = tuple(self.target_sp.decode([x for x in hypothesis if x not in ('</s>', '<pad>', '>>vie<<')]).strip()
+                        for hypothesis in result)
+        if self.language_token:
+            return tuple(prefer_neutral_address(text, translation) for translation in decoded)
+        return decoded
 
-    def _sentence(self, text, names):
+    def _sentence_options(self, text, names, count):
         text = text.strip()
-        pattern = name_pattern(names)
-        matches = list(pattern.finditer(text))
+        matches = list(recognized_name_matches(text, names) if self.language_token else name_pattern(names).finditer(text))
         if not matches:
-            return self._decode(text)
+            return self._decode_options(text, count)
         canonical = {name.casefold(): name for name in names}
         # Familiar personal names survive this model's translation more reliably
         # than arbitrary sentinel tokens. Restore the exact configured spelling.
@@ -232,9 +243,13 @@ class TextTranslator:
                 parts.extend((text[end:match.start()], alias))
                 replacements[alias] = canonical[match[0].casefold()]
                 end = match.end()
-            translated = self._decode(''.join(parts) + text[end:])
-            if all(len(name_pattern((alias,)).findall(translated)) == 1 for alias in replacements):
-                return name_pattern(tuple(replacements)).sub(lambda m: replacements[m[0].title()], translated)
+            options = self._decode_options(''.join(parts) + text[end:], count)
+            aliases_in_output = name_pattern(tuple(replacements))
+            restored = tuple(aliases_in_output.sub(lambda m: replacements[m[0].title()], translated)
+                             for translated in options
+                             if all(len(name_pattern((alias,)).findall(translated)) == 1 for alias in replacements))
+            if restored:
+                return restored
 
         # If decoding omits a name, translate around it so the name never
         # disappears or turns into a pronoun. Keep punctuation in place.
@@ -243,11 +258,11 @@ class TextTranslator:
             parts.extend((self._fragment(text[end:match.start()]), canonical[match[0].casefold()]))
             end = match.end()
         parts.append(self._fragment(text[end:]))
-        return re.sub(r'\s+([,.;?!:])', r'\1', ' '.join(part for part in parts if part))
+        return (re.sub(r'\s+([,.;?!:])', r'\1', ' '.join(part for part in parts if part)),)
 
     def _fragment(self, text):
         text = text.strip()
-        return self._decode(text) if any(c.isalnum() for c in text) else text
+        return self._decode_options(text, 1)[0] if any(c.isalnum() for c in text) else text
 
     def translate(self, text, names=('Duy',)):
         text = unicodedata.normalize('NFC', text)
@@ -255,7 +270,7 @@ class TextTranslator:
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        translated = '\n'.join(' '.join(self._sentence(part, names)
+        translated = '\n'.join(' '.join(self._sentence_options(part, names, 1)[0]
                                for sentence in split_sentences(line)
                                for part in re.findall(r'.{1,280}(?:\s+|$)|\S+', sentence))
                                for line in text.strip().splitlines())
@@ -264,6 +279,30 @@ class TextTranslator:
             self.cache.popitem(last=False)
         return translated
 
+    def translate_written(self, text, names):
+        prepared = prepare_written_vietnamese(unicodedata.normalize('NFC', text))
+        names = translation_terms(prepared, names)
+        if '\n' in prepared or len(prepared) > 240 or len(split_sentences(prepared)) != 1:
+            return self.translate(prepared, names), ()
+        time_prefix = ''
+        match = re.match(r'^(hôm nay|hôm qua|ngày mai)[, ]+(?=(?:tôi|chúng tôi|mình|chúng ta|bạn)\b)',
+                         prepared, re.I)
+        if match:
+            time_prefix = {'hôm nay': 'Today', 'hôm qua': 'Yesterday', 'ngày mai': 'Tomorrow'}[match[1].casefold()]
+            prepared = prepared[match.end():]
+        choices = tuple(refine_written_english(prepared, choice)
+                        for choice in self._sentence_options(prepared, names, 4))
+        if time_prefix:
+            choices = tuple(f'{time_prefix}, ' + re.sub(r'^(We|You|They|He|She|It|The)\b',
+                            lambda m: m[0].lower(), choice) for choice in choices if choice)
+        distinct = tuple(dict.fromkeys(choice for choice in choices if choice))
+        if distinct:
+            numbers = re.findall(r'\d+', distinct[0])
+            negative = re.compile(r"\b(?:not|never|no)\b|n['’]t\b", re.I)
+            distinct = (distinct[0], *(choice for choice in distinct[1:] if re.findall(r'\d+', choice) == numbers
+                                        and bool(negative.search(choice)) == bool(negative.search(distinct[0]))))
+        return (distinct[0], distinct[1:]) if distinct else ('', ())
+
 
 class LocalModels:
     def __init__(self, status=lambda _: None, quality='fast'):
@@ -271,10 +310,10 @@ class LocalModels:
         self.quality = quality
         asr_dir = 'asr-base' if quality == 'fast' else 'asr-small'
         for d in [asr_dir, 'en-vi']:
-            if not (MODELS / d / 'model.bin').exists():
+            if not (model_directory(d) / 'model.bin').is_file():
                 raise RuntimeError(f'Thiếu mô hình {d}. Giữ thư mục models cạnh ClearBridge.exe.')
         status('Đang nạp nhận dạng tiếng Anh trên CPU…')
-        self.asr = WhisperModel(str(MODELS / asr_dir), device='cpu',
+        self.asr = WhisperModel(str(model_directory(asr_dir)), device='cpu',
                                 compute_type='int8', cpu_threads=4, num_workers=1,
                                 local_files_only=True)
         status('Đang nạp bộ dịch Anh → Việt…')
@@ -282,23 +321,33 @@ class LocalModels:
         self.cache = self.text_model.cache
 
     def recognize(self, audio, prompt='', names=('Duy',)):
-        name_hint = ', '.join(names)[:300]
-        initial = f'{names[0]} is a participant in this software team meeting. Hey {names[0]}, how are you?'
-        if prompt.strip():
-            initial += f' Meeting vocabulary: {prompt[:350]}.'
         segments, _ = self.asr.transcribe(
             audio, language='en', task='transcribe', beam_size=1, best_of=1,
             temperature=0, condition_on_previous_text=False, vad_filter=False,
-            initial_prompt=initial, hotwords=name_hint, word_timestamps=False,
+            hotwords=speech_hotwords(prompt, names), word_timestamps=False,
             no_speech_threshold=0.6, log_prob_threshold=-1.0,
             compression_ratio_threshold=2.4, suppress_blank=True)
-        items = list(segments)
-        text = ' '.join(s.text.strip() for s in items).strip()
-        uncertain = bool(items and sum(s.avg_logprob for s in items) / len(items) < -0.7)
+        items = []
+        known_name = name_pattern(names) if names else None
+        for segment in segments:
+            text = clean_recognized_segment(segment.text)
+            if not text:
+                continue
+            isolated_name = known_name and known_name.fullmatch(text.strip(' ,.!?…'))
+            if isolated_name and segment.avg_logprob < -0.7 and segment.no_speech_prob >= 0.45:
+                continue
+            items.append((text, segment.avg_logprob, bool(isolated_name and segment.no_speech_prob >= 0.45)))
+        text = clean_recognized_segment(' '.join(text for text, _, _ in items))
+        if not text:
+            return '', False
+        uncertain = (any(weak for _, _, weak in items) or
+                     sum(score for _, score, _ in items) / len(items) < -0.7)
         return normalize_recognized_names(text, names), uncertain
 
     def translate(self, text, names=('Duy',), recent=()):
-        return self.text_model.translate(prepare_meeting_english(text, recent), names)
+        prepared = prepare_meeting_english(text, recent)
+        result = self.text_model.translate(prepared, translation_terms(prepared, names))
+        return refine_meeting_vietnamese(prepared, result, recent)
 
 
 def strip_overlap(previous, current):
@@ -324,7 +373,8 @@ class Pipeline:
         self.id = 0
         self.previous = ''
         self.start_time = time.monotonic()
-        self.pre = collections.deque(maxlen=7)
+        # Include speech just below the VAD threshold before the first voiced frame.
+        self.pre = collections.deque(maxlen=15 if quiet else 7)
         self.frames = []
         self.pending = np.empty(0, np.float32)
         self.silence = self.spoken = self.since_decode = 0
@@ -341,7 +391,8 @@ class Pipeline:
         self.overlap = False
 
     def _decode(self, final=False):
-        if not self.frames or self.spoken < 5:
+        minimum_voiced = 3 if final and self.quiet else 5
+        if not self.frames or self.spoken < minimum_voiced:
             return
         t = time.monotonic()
         audio = np.concatenate(self.frames)

@@ -44,6 +44,7 @@ version_file.write_text(f'''VSVersionInfo(
 
 args = [str(ROOT/'app.py'), '--name=ClearBridge', '--noconfirm', '--windowed', '--noupx',
         f'--icon={ROOT / "assets/clearbridge.ico"}', f'--version-file={version_file}',
+        f'--add-data={ROOT / "assets/clearbridge.png"}:assets',
         f'--distpath={ROOT / "dist"}', f'--workpath={build}', f'--specpath={build}',
         f'--paths={vendor}', f'--paths={ROOT}',
         '--collect-data=faster_whisper', '--collect-all=ctranslate2',

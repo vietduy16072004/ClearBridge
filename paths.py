@@ -1,9 +1,21 @@
 """All persistent and temporary app data live in one user-requested directory."""
 import os
+import sys
 from pathlib import Path
 
-HOME_DIR = Path(os.environ.get('CLEARBRIDGE_HOME') or
-                Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ClearBridge')
+def data_home():
+    if configured := os.environ.get('CLEARBRIDGE_HOME'):
+        return Path(configured)
+    if getattr(sys, 'frozen', False):
+        install = Path(sys.executable).parent
+        marker = install / 'clearbridge-home.txt'
+        if marker.is_file():
+            if configured := marker.read_text(encoding='utf-8-sig').strip():
+                return (install / configured).resolve()
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ClearBridge'
+
+
+HOME_DIR = data_home()
 DATA_DIR = HOME_DIR / 'Data'
 CONFIG_DIR = DATA_DIR / 'Config'
 LOG_DIR = DATA_DIR / 'Logs'

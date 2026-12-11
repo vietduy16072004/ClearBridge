@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import collections
 import ctypes
-import html
 import json
 import math
 import os
@@ -18,7 +17,6 @@ from core import AudioBuffer, Caption, LocalModels, Loopback, Pipeline, devices,
 from PyQt5 import QtCore, QtGui, QtWidgets as W
 from storage import export_transcript, convert_to_word
 from drafts import DraftSession
-from meeting_language import reply_options
 from translation_ui import MeetingHistory, WrittenTranslator
 import ui_language
 from ui_language import text as tr, set_text
@@ -26,6 +24,7 @@ from version import VERSION
 from openai_ui import OpenAIConnection
 
 APP_DIR = CONFIG_DIR
+APP_ID = 'ClearBridge.Desktop'
 
 
 def notice(level, parent, title, detail):
@@ -117,11 +116,21 @@ QComboBox::drop-down { border: 0; width: 24px; }
 QPushButton { background: #ffffff; border: 1px solid #dbe3ed; border-radius: 8px; padding: 10px 16px; }
 QPushButton:hover { background: #edf7f4; border-color: #a5d9ca; }
 QPushButton#pin:checked { background: #d8f2ea; border-color: #66b9a7; }
+QPushButton#floatingCaptions:checked { background: #d8f2ea; border-color: #66b9a7; }
+QPushButton#captionNav { padding: 3px 11px; font-size: 18px; font-weight: 600; }
+QPushButton#clearWritten { padding: 0; min-height: 36px; font-size: 20px; font-weight: 600; }
 QPushButton:disabled { color: #9daab7; background: #f0f3f7; border-color: #e4e9ef; }
 QPushButton#primary { background: #139c82; color: #ffffff; border: 0; font-weight: 700; }
 QPushButton#primary:hover { background: #0b8871; }
 QPushButton#primary:disabled { background: #cae6df; color: #80aaa0; }
 QTextBrowser { background: #ffffff; border: 1px solid #e0e7ef; border-radius: 12px; padding: 14px; selection-background-color: #c6eee3; }
+QDialog#replyPopup { background: #ffffff; border: 1px solid #b8d9d0; }
+QLabel#replyTitle { font-size: 16px; font-weight: 600; }
+QFrame#replyCard { background: #f2f8f6; border: 1px solid #dcebe5; border-radius: 8px; }
+QLabel#replyCategory { color: #366959; font-size: 12px; font-weight: 600; }
+QLabel#replyAnswer { font-size: 16px; }
+QPushButton#replyClose { padding: 0; min-width: 30px; min-height: 29px; font-size: 20px; }
+QPushButton#copyReply { padding: 5px 10px; }
 QProgressBar { background: #e4ebeF; border: 0; border-radius: 3px; max-height: 5px; }
 QProgressBar::chunk { background: #25b397; border-radius: 3px; }
 QCheckBox { spacing: 7px; background: transparent; }
@@ -196,27 +205,29 @@ class Worker(QtCore.QThread):
 
 
 class SubtitleWindow(W.QWidget):
+    dismissed = QtCore.pyqtSignal()
+
     def __init__(self):
         super().__init__(None, QtCore.Qt.Window | QtCore.Qt.WindowStaysOnTopHint)
         self.setWindowTitle('ClearBridge · Phụ đề nổi')
-        self.resize(900, 170)
+        self.setWindowIcon(W.QApplication.windowIcon())
+        self.resize(900, 435)
+        self.setMinimumSize(450, 250)
         lay = W.QVBoxLayout(self)
-        self.vi = W.QLabel('Phụ đề tiếng Việt sẽ xuất hiện ở đây')
-        self.vi.setStyleSheet('font-size: 27px; color: #183a32; font-weight: 600; padding: 12px;')
-        self.vi.setWordWrap(True)
-        self.vi.setTextFormat(QtCore.Qt.PlainText)
-        self.en = W.QLabel('Kéo cửa sổ này đến vị trí thuận tiện trong cuộc họp.')
-        self.en.setStyleSheet('font-size: 16px; color: #71859a; padding: 8px;')
-        self.en.setWordWrap(True)
-        self.en.setTextFormat(QtCore.Qt.PlainText)
-        lay.addWidget(self.vi)
-        lay.addWidget(self.en)
+        lay.setContentsMargins(16, 12, 16, 16)
+        header = W.QHBoxLayout()
+        title = W.QLabel('Phụ đề cuộc họp')
+        title.setStyleSheet('font-size: 18px; font-weight: 600;')
+        header.addWidget(title)
+        header.addStretch()
+        self.history = MeetingHistory(compact=True)
+        header.addLayout(self.history.navigation())
+        lay.addLayout(header)
+        lay.addWidget(self.history, 1)
 
-    def update_caption(self, cap):
-        for label in (self.vi, self.en):
-            label._static_ui_copy = []
-        self.vi.setText(cap.translation or '…')
-        self.en.setText(cap.source)
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        self.dismissed.emit()
 
 
 class ExportDialog(W.QDialog):
@@ -290,6 +301,7 @@ class MainWindow(W.QMainWindow):
         super().__init__()
         ensure_dirs()
         self.setWindowTitle('ClearBridge · Dịch cuộc họp offline')
+        self.setWindowIcon(W.QApplication.windowIcon())
         self.resize(1320, 850)
         self.setMinimumSize(760, 590)
         self.worker = None
@@ -369,6 +381,13 @@ class MainWindow(W.QMainWindow):
         set_text(self.toggle_text, 'Ẩn khung dịch' if self.toggle_text.isChecked() else 'Hiện khung dịch')
         self.toggle_text.toggled.connect(self.toggle_written)
         top.addWidget(self.toggle_text)
+        self.overlay = W.QPushButton('Phụ đề nổi')
+        self.overlay.setObjectName('floatingCaptions')
+        self.overlay.setCheckable(True)
+        self.overlay.setToolTip('Mở cửa sổ phụ đề nổi')
+        self.overlay.toggled.connect(self.toggle_overlay)
+        self.subtitle.dismissed.connect(lambda: self.overlay.setChecked(False))
+        top.addWidget(self.overlay)
         pill = W.QLabel('●  Hoàn toàn offline')
         pill.setObjectName('pill')
         top.addWidget(pill)
@@ -423,11 +442,12 @@ class MainWindow(W.QMainWindow):
         self.metrics.setObjectName('muted')
         self.metrics.setToolTip('Thời gian xử lý không bao gồm thời gian chờ đủ lời nói. Tuổi âm thanh là thời gian từ mẫu cuối đến lúc có phụ đề.')
         title.addWidget(self.metrics)
-        lay.addLayout(title)
         self.history = MeetingHistory()
+        title.addLayout(self.history.navigation())
+        lay.addLayout(title)
         lay.addWidget(self.history, 1)
         footer = W.QHBoxLayout()
-        note = W.QLabel('Rê lên câu hỏi để xem gợi ý trả lời.')
+        note = W.QLabel('Bấm Gợi ý trả lời để đọc câu tiếng Anh.')
         note.setObjectName('muted')
         note.setWordWrap(True)
         footer.addWidget(note, 1)
@@ -454,13 +474,13 @@ class MainWindow(W.QMainWindow):
         open_data.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(HOME_DIR))))
         data_row.addWidget(open_data)
         root_layout.addLayout(data_row)
-        self.direction_label.setVisible(self.width() >= 900)
+        self.direction_label.setVisible(self.width() >= 1080)
         self.render()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'direction_label'):
-            self.direction_label.setVisible(event.size().width() >= 900)
+            self.direction_label.setVisible(event.size().width() >= 1080)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -516,21 +536,18 @@ class MainWindow(W.QMainWindow):
         self.hints = W.QLineEdit(self.settings.get('hints', ''))
         self.hints.setMaxLength(500)
         self.hints.setPlaceholderText('Ví dụ: Project Atlas, invoice, deployment, API')
-        self.hints.setToolTip('Gợi ý tên sản phẩm, thuật ngữ và từ viết tắt cho nhận dạng giọng nói.')
+        self.hints.setToolTip('Gợi ý thuật ngữ, tên sản phẩm và từ viết tắt cho nhận dạng giọng nói.')
         grid.addWidget(self.hints, 3, 0, 1, 2)
         self.names = W.QLineEdit(self.settings.get('names', 'Duy'))
         self.names.setMaxLength(500)
         self.names.setPlaceholderText('Duy, Nguyễn, Linh')
-        self.names.setToolTip('Duy luôn được bảo vệ. Thêm tên khác, cách nhau bằng dấu phẩy.')
+        self.names.setToolTip('Giữ cách viết tên khi nhận dạng được. Ngăn cách các tên bằng dấu phẩy.')
         self.names.textChanged.connect(self.written.on_edit)
         grid.addWidget(self.names, 3, 2)
         self.quiet = W.QCheckBox('Tăng độ nhạy với giọng nhỏ')
         self.quiet.setChecked(self.settings.get('quiet', True))
         self.quiet.setToolTip('Tăng âm có giới hạn và giảm ngưỡng phát hiện giọng nói. Có thể nhạy hơn với tiếng nền.')
         grid.addWidget(self.quiet, 4, 0, 1, 2)
-        self.overlay = W.QCheckBox('Mở cửa sổ phụ đề nổi')
-        self.overlay.toggled.connect(self.toggle_overlay)
-        grid.addWidget(self.overlay, 4, 2)
         autosave = W.QHBoxLayout()
         autosave_label = W.QLabel('Tự lưu bản tạm mỗi')
         self.draft_minutes = W.QSpinBox()
@@ -736,51 +753,20 @@ class MainWindow(W.QMainWindow):
                 set_text(self.status, 'Danh sách chỉ giữ 2.000 đoạn gần nhất.')
         set_text(self.metrics, 'Xử lý: {processing:.1f}s  ·  Tuổi âm thanh: {age:.1f}s',
                  processing=cap.processing, age=cap.age)
-        self.subtitle.update_caption(cap)
         self.render()
 
     def render(self):
-        self.history.replies = {}
-        if not self.rows:
-            self.history.setHtml(f'''<div style="margin: 30px; color: #71859a;">
-                <p style="font-size: 25px; color: #203347;">{tr('Phụ đề cuộc họp sẽ hiện ở đây')}</p>
-                <p>{tr('Chọn loa hoặc tai nghe của cuộc họp trong <b>Cài đặt</b>, rồi bấm <b>Bắt đầu dịch</b>.')}</p>
-                <p>{tr('App nghe mọi âm thanh phát qua thiết bị đã chọn.')}</p>
-                </div>''')
-            return
-        scrollbar = self.history.verticalScrollBar()
-        follow = scrollbar.value() >= scrollbar.maximum() - 30
-        pos = scrollbar.value()
-        blocks = []
-        visible_rows = list(self.rows.items())[-85:]
-        for index, ((session, row), cap) in enumerate(visible_rows):
-            if index < len(visible_rows) - 80:
-                continue
-            tag = tr('Đã chốt' if cap.final else 'Đang dịch')
-            if cap.uncertain:
-                tag += ' · ' + tr('? Cần kiểm tra')
-            seconds = int(cap.elapsed)
-            recent = [earlier.source for (earlier_session, _), earlier in visible_rows[max(0, index-5):index]
-                      if earlier_session == session and earlier.final and not earlier.uncertain]
-            options = reply_options(cap.source, recent, cap.uncertain) if cap.final else ()
-            source, translated = html.escape(cap.source), html.escape(cap.translation)
-            color = '#203347' if cap.final else '#139c82'
-            if options:
-                link = f'clearbridge-reply:{session}-{row}'
-                self.history.replies[link] = options
-                tag += f' · <a href="{link}" style="color:#087765">{tr("Gợi ý trả lời")}</a>'
-                source = f'<a href="{link}" style="color:#526b83; text-decoration:none">{source}</a>'
-                translated = f'<a href="{link}" style="color:{color}; text-decoration:none">{translated}</a>'
-            blocks.append(f'''<p style="color:#8293a5; font-size:11px; margin-top:18px;">{seconds//60:02}:{seconds%60:02} · {tag}</p>
-                <p style="color:#71859a; font-size:15px; margin-bottom:5px;">{source}</p>
-                <p style="color:{color}; font-size:21px; margin-top:3px;">{translated}</p>
-                <hr style="color:#e3eaf1;"/>''')
-        self.history.setHtml(''.join(blocks))
-        scrollbar.setValue(scrollbar.maximum() if follow else pos)
+        recent = list(self.rows.items())[-85:]
+        self.history.present(recent)
+        if self.subtitle.isVisible():
+            self.subtitle.history.present(recent)
 
     def toggle_overlay(self, show):
         if show:
             self.subtitle.show()
+            self.subtitle.history.following = True
+            self.render()
+            self.subtitle.raise_()
         else:
             self.subtitle.hide()
 
@@ -797,8 +783,6 @@ class MainWindow(W.QMainWindow):
         if self.worker and self.worker.isRunning():
             seconds = int(time.monotonic() - self.started_at)
             self.clock.setText(f'{seconds//60:02}:{seconds%60:02}')
-        if self.overlay.isChecked() and not self.subtitle.isVisible():
-            self.overlay.setChecked(False)
 
     def clear_history(self):
         if self.rows and not confirm(self, 'Xóa nội dung?',
@@ -897,12 +881,18 @@ def main():
     except OSError as e:
         ctypes.windll.user32.MessageBoxW(None, f'Không mở được {HOME_DIR}\n{e}', 'ClearBridge', 0x10)
         return 1
+    set_app_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+    set_app_id.argtypes = [wintypes.LPCWSTR]
+    set_app_id(APP_ID)
     W.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
     W.QApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps)
     app = W.QApplication(sys.argv)
     app.setApplicationName('ClearBridge')
     app.setApplicationVersion(VERSION)
-    app.setWindowIcon(QtGui.QIcon(str(ROOT / 'assets/clearbridge.ico')))
+    icon = QtGui.QIcon(str(Path(getattr(sys, '_MEIPASS', ROOT)) / 'assets/clearbridge.png'))
+    if icon.isNull() or icon.pixmap(32, 32).isNull():
+        icon = QtGui.QIcon(str(ROOT / 'assets/clearbridge.ico'))
+    app.setWindowIcon(icon)
     app.setStyle('Fusion')
     app.setStyleSheet(STYLE)
     # Register the installed Windows fonts as a fallback for offscreen diagnostics.
@@ -914,6 +904,7 @@ def main():
     window.show()
     if '--self-test' in sys.argv:
         import numpy as np
+        from meeting_language import reply_options
         from scipy.io.wavfile import read
         from scipy.signal import resample_poly
         dest = HOME_DIR / 'Diagnostics'
@@ -931,6 +922,7 @@ def main():
             from core import TextTranslator
             reverse = TextTranslator('vi-en').translate('Duy sẽ kiểm tra lỗi vào ngày mai.')
             assert 'Duy' in reverse and 'tomorrow' in reverse.lower(), reverse
+            assert not window.windowIcon().pixmap(32, 32).isNull()
             idiom = model.translate("So I was just hit it like three times already and we don't get it.")
             assert 'thử' in idiom and 'uống' not in idiom, idiom
             options = reply_options('How should we fix it?', ['The API endpoint is failing.'])
