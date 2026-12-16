@@ -173,10 +173,15 @@ def export_transcript(path, rows, english=False, timestamps=True):
 
 
 def read_unicode(path):
-    data = Path(path).read_bytes()
-    if len(data) > 10 * 1024 * 1024:
+    limit = 10 * 1024 * 1024
+    with Path(path).open('rb') as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
         raise ValueError('File quá lớn. Hãy chia thành các file nhỏ hơn 10 MB.')
     try:
+        # UTF-32 LE shares its first two BOM bytes with UTF-16 LE.
+        if data.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
+            return normalize(data.decode('utf-32'))
         if data.startswith((b'\xff\xfe', b'\xfe\xff')):
             return normalize(data.decode('utf-16'))
         return normalize(data.decode('utf-8-sig'))
