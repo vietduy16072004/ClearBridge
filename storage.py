@@ -31,7 +31,7 @@ def atomic_write(path, data):
 
 def escape_md(text):
     # Keep literal speech from turning into headings, emphasis, lists or HTML.
-    return re.sub(r'([\\`*_{}\[\]()<>#+.!|~\-])', r'\\\1', normalize(text))
+    return re.sub(r'([\\`*_{}\[\]()<>&#+.!|~\-])', r'\\\1', normalize(text))
 
 
 def transcript_text(rows, markdown=False, english=False, timestamps=True, continued_session=None):
