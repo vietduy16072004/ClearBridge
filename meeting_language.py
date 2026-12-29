@@ -21,14 +21,19 @@ def name_pattern(names):
                       + r')(?!\w)', re.I)
 
 
-ARTICLE_NOUN = re.compile(r'\s+(?:e-?mail|issue|error|update|example|item|invoice|appointment|'
-                          r'opportunity|option|answer|account|idea|estimate|owner|organization)\b', re.I)
+AN_FOLLOWING_WORD = re.compile(r'\s+([^\W\d_]+)', re.I)
+AN_NAME_FOLLOWERS = frozenset(('am', 'is', 'was', 'has', 'had', 'can', 'could', 'will', 'would',
+                               'should', 'said', 'asked', 'mentioned', 'replied', 'writes', 'wrote',
+                               'works', 'worked', 'fixes', 'fixed', 'created', 'reviewed', 'tested',
+                               'joined', 'and', 'or', 'about', 'to', 'when', 'today', 'tomorrow'))
 
 
 def recognized_name_matches(text, names):
     for match in name_pattern(names).finditer(text):
-        if match[0].casefold() == 'an' and ARTICLE_NOUN.match(text, match.end()):
-            continue
+        if match[0].casefold() == 'an':
+            following = AN_FOLLOWING_WORD.match(text, match.end())
+            if following and following[1].casefold() not in AN_NAME_FOLLOWERS:
+                continue
         yield match
 
 
@@ -36,12 +41,30 @@ def normalize_recognized_names(text, names):
     if not names:
         return text
     canonical = {name.casefold(): name for name in names}
+    if 'neel' in canonical:
+        alternatives = tuple(name for name in ('Neil', 'Neal') if name.casefold() not in canonical)
+        if alternatives:
+            text = name_pattern(alternatives).sub(lambda _: canonical['neel'], text)
     if 'duy' in canonical:
         # English decoders can spell this sound like an English name. Require
         # a clear direct address, and respect separately configured names.
-        alternatives = tuple(name for name in ('Dewey', 'Duey', 'Dwee') if name.casefold() not in canonical)
+        alternatives = tuple(name for name in ('Dewey', 'Duey', 'Dwee', 'Dooey') if name.casefold() not in canonical)
+        # A phonetic split is only useful after a coordination cue and
+        # before a noun that indicates a person's work or responsibility.
+        text = re.sub(r"\b(and\s+(?:also\s+)?)(?:do\s+ease|we\s+as)(?=\s+(?:work|role|tasks?)\b)",
+                      lambda match: match[1] + canonical['duy'] + "'s", text, flags=re.I)
+        if 'dwee' not in canonical:
+            text = re.sub(r"\bdwee[sz](?:['’]s)?(?=\s+(?:work|role|tasks?)\b)",
+                          lambda _: canonical['duy'] + "'s", text, flags=re.I)
+            text = re.sub(r'\bdwee(?=\s+(?:has to|is going to|will|should)\b)',
+                          lambda _: canonical['duy'], text, flags=re.I)
         if alternatives:
             spellings = '|'.join(alternatives)
+            # In possessives such as "Dwee's work", the suffix is part of the
+            # sentence, while only the recognized name needs correcting.
+            text = re.sub(r'\b(?:' + spellings + r")(?=['’]s\s+(?:work|role|tasks?|"
+                          r'assignment|changes|responsibilit(?:y|ies))\b)',
+                          lambda _: canonical['duy'], text, flags=re.I)
             text = re.sub(r'(^|[,.!?]\s+|\b(?:hey|hi|hello|thanks|thank you)\s+)(?:' + spellings +
                           r')(?=\s*(?:[,.:!?]|$)|\s+(?:can|could|would|will|did|do|are|have) you\b)',
                           lambda match: match[1] + canonical['duy'], text, flags=re.I)
@@ -52,12 +75,24 @@ def normalize_recognized_names(text, names):
     return ''.join((*parts, text[end:]))
 
 
-def speech_hotwords(hints, names):
-    # Names are for spelling and translation, not acoustic prompts.
+def speech_hotwords(hints, names, *, final=False, include_names=False):
     if names:
         hints = name_pattern(names).sub('', hints)
-    terms = (term.strip() for term in re.split(r'[,;\n]', hints))
-    return ', '.join(filter(None, terms))[:350] or None
+    terms = [term.strip() for term in re.split(r'[,;\n]', hints) if term.strip()]
+    if final:
+        terms += ['document', 'documentation', 'requirements', 'backlog', 'Kanban',
+                  'PRD', 'QA', 'Owner Review', 'software platform', 'RSI']
+    if include_names:
+        # Limit bias and keep names out of provisional captions.
+        terms = [name for name in names if name.casefold() not in ('an', 'a', 'i', 'you', 'we')] + terms
+    selected = {}
+    budget = 350
+    for term in terms:
+        key = term.casefold()
+        if key not in selected and len(term) <= budget:
+            selected[key] = term
+            budget -= len(term) + 2
+    return ', '.join(selected.values()) or None
 
 
 SPEECH_WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
@@ -83,17 +118,25 @@ def repeated_list_spans(text, tokens, words):
 def decoder_loop_spans(words):
     index = 0
     while index < len(words):
-        for width in (1, 2, 3):
+        for width in range(1, min(12, (len(words) - index) // 3) + 1):
             pattern = words[index:index + width]
-            if words[index:index + 4 * width] != pattern * 4:
+            repeats = 4 if width <= 3 else 3
+            if words[index:index + repeats * width] != pattern * repeats:
                 continue
-            end = index + 4 * width
+            end = index + repeats * width
             while words[end:end + width] == pattern:
                 end += width
-            # Whisper can stop mid-word at the end of a loop.
-            if end == len(words) - 1 and pattern[0].startswith(words[end]):
-                end += 1
-            yield index, end
+            # The decoder may stop partway through its final repetition.
+            tail = words[end:]
+            if (0 < len(tail) < width + 1 and tail[:-1] == pattern[:len(tail) - 1]
+                    and pattern[len(tail) - 1].startswith(tail[-1])):
+                end = len(words)
+            start = index
+            # A rotation can begin on the word completing "not sure" or a similar clause.
+            if (width >= 4 and index and words[index - 1] in ('not', 'never', 'hardly')
+                    and pattern[1] in ('if', 'whether', 'that', 'because')):
+                start += 1
+            yield start, end
             index = end
             break
         else:
@@ -102,6 +145,8 @@ def decoder_loop_spans(words):
 
 def clean_recognized_segment(text):
     """Remove hesitation-only segments and repeated decoder output."""
+    text = re.sub(r'\b(after|before|with|about)\s+(?:the\s+)?(?:later|earlier)\s+\1(?=\s)',
+                  r'\1', text, flags=re.I)
     tokens = list(SPEECH_WORD.finditer(text))
     words = [token[0].casefold() for token in tokens]
     if not words or all(FILLER.fullmatch(word) for word in words):
@@ -140,7 +185,8 @@ TOPICS = (
     (r'\b(?:design|UI|layout|screen|mobile|button)\b', 'the UI behavior'),
 )
 
-TECHNICAL_TERMS = ('API', 'QA', 'PR', 'UI', 'UX', 'SQL', 'CI/CD', 'GitHub', 'staging', 'hotfix')
+TECHNICAL_TERMS = ('API', 'QA', 'PR', 'PRD', 'UI', 'UX', 'CX', 'SQL', 'CI/CD', 'GitHub',
+                   'staging', 'hotfix', 'Kanban', 'RSI')
 
 ENGLISH_ROLES = {
     **dict.fromkeys(('you', 'your', 'yours', 'yourself', 'yourselves'), 'bạn'),
@@ -211,8 +257,50 @@ def topic_for(question, recent):
     return ''
 
 
+WORK_CONTEXT = re.compile(
+    r'\b(?:documents?|documentation|specs?|requirements|developers?|engineers?|team|'
+    r'tickets?|kanban|backlog|code|software|app|API|workflow|deploy\w*|QA|'
+    r'AI|RSI|models?|superintelligence|integrations?)\b', re.I)
+SCHOOL_CONTEXT = re.compile(r'\b(?:school|students?|college|graduat\w*|classroom|campus)\b', re.I)
+TRANSPORT_CONTEXT = re.compile(r'\b(?:train|subway|railway|station|tram)\b', re.I)
+FUNCTION_ARGUMENT = re.compile(r'\b(?:functions?|methods?|constructors?|CLI|command line|compiler|parameters?)\b',
+                               re.I)
+RECURSIVE_SUPERINTELLIGENCE = re.compile(r'\brecursive super[-\s]?intelligence\b', re.I)
+SPLIT_TERMS = (
+    (re.compile(r'\brecursive super[ .…-]*$', re.I), re.compile(r'^intelligence\b', re.I)),
+    (re.compile(r'\brecursive[ .…-]*$', re.I), re.compile(r'^super[- ]?intelligence\b', re.I)),
+    (re.compile(r'\b(?:share|send)\b[^.!?]*\bwith the[ .…]*$', re.I),
+     re.compile(r'^(?:senior(?:s|\s+(?:developers|team members))|team)\b', re.I)),
+)
+LINGERING_CONNECTOR = re.compile(r'\b(?:after the|before the|with the|because|recursive(?: super)?)[ .…]*$', re.I)
+
+
+def can_join_caption(left):
+    return any(ending.search(left) for ending, _ in SPLIT_TERMS)
+
+
+def join_caption(left, right):
+    if any(ending.search(left) and beginning.match(right) for ending, beginning in SPLIT_TERMS):
+        return f'{left.rstrip(" .…-")} {right[0].lower()}{right[1:]}'
+    return ''
+
+
 def prepare_meeting_english(text, recent=()):
     """Resolve common spoken idioms before sentence translation."""
+    text = RECURSIVE_SUPERINTELLIGENCE.sub('recursive superintelligence', text)
+    if re.search(r'\bRSI\b', text, re.I):
+        text = re.sub(r'\brecursive super[-\s]?intelligent\b', 'recursive superintelligence', text, flags=re.I)
+    work = WORK_CONTEXT.search(' '.join((text, *recent)))
+    if work and not SCHOOL_CONTEXT.search(text):
+        text = re.sub(r'\bthe seniors\b', 'the senior team members', text, flags=re.I)
+    if work:
+        text = re.sub(r'\b(start(?:s|ed)?|begin(?:s)?) writing (?=(?:your|our|their|my) work\b)',
+                      r'\1 doing ', text, flags=re.I)
+    text = re.sub(r'\b(the|this|that|our|your|a) (docs?)\b',
+                  lambda match: f"{match[1]} {'documentation' if match[2].lower() == 'docs' else 'document'}",
+                  text, flags=re.I)
+    if FUNCTION_ARGUMENT.search(text):
+        text = re.sub(r'\bpass (an?|the) (?=(?:[\w-]+ )?arguments?\b)', r'provide \1 ', text, flags=re.I)
     topic = topic_for(text, recent)
     api = topic == 'the API behavior'
     retry = re.search(r'\b(?:times|again|already|retry|try)\b', text, re.I)
@@ -223,6 +311,8 @@ def prepare_meeting_english(text, recent=()):
         if api:
             text = re.sub(r"\b(?:we|I) (?:don't|didn't) get it\b", 'we did not get the result', text, flags=re.I)
     substitutions = (
+        (r'\bkeep (\w+) in the loop\b', r'keep \1 informed'),
+        (r'\b(?:so )?that (\w+)[’\x27]s in the loop\b', r'so that \1 stays informed'),
         (r'\bpull requests?\b', 'PR'),
         (r'\bpush (it|this|that) back to\b', r'postpone \1 until'),
         (r'\b(?:circle|loop) back (?:to|on)\b', 'follow up on'),
@@ -262,6 +352,34 @@ def refine_written_english(source, result):
 
 
 def refine_meeting_vietnamese(source, result, recent=()):
+    work = WORK_CONTEXT.search(' '.join((source, *recent)))
+    if work and re.search(r'\b(?:documents?|documentation)\b', source, re.I):
+        if not re.search(r'\b(?:legal|passport|citizenship|immigration)\b', source, re.I):
+            result = re.sub(r'\bgiấy tờ\b', lambda m: 'Tài liệu' if m[0][0].isupper() else 'tài liệu',
+                            result, flags=re.I)
+    if work and re.search(r'\bplumbing\b', source, re.I):
+        result = re.sub(r'\b(?:hệ thống )?(?:ống nước|đường ống)(?: dẫn nước)?\b',
+                        lambda m: 'Hạ tầng tích hợp' if m[0][0].isupper() else 'hạ tầng tích hợp',
+                        result, flags=re.I)
+    if work and re.search(r'\bplatforms?\b', source, re.I) and not TRANSPORT_CONTEXT.search(source):
+        result = re.sub(r'\b(?:diễn đàn|sân ga|bục)\b',
+                        lambda m: 'Nền tảng' if m[0][0].isupper() else 'nền tảng', result, flags=re.I)
+    if re.search(r'\brecursive superintelligence\b', source, re.I):
+        result = re.sub(r'\b(?:(?:sự|một) )?siêu (?:(?:thông minh|thông tin|trí thông minh|tình báo|trí tuệ) ){1,2}đệ quy\b',
+                        lambda m: 'Siêu trí tuệ đệ quy' if m[0][0].isupper() else 'siêu trí tuệ đệ quy',
+                        result, flags=re.I)
+        if re.search(r'\bpower\b', source, re.I):
+            result = re.sub(r'\b(?:số lượng (?:năng lượng|sức mạnh)|sức mạnh|năng lượng)\b',
+                            lambda m: 'Năng lực' if m[0][0].isupper() else 'năng lực', result, flags=re.I)
+    if FUNCTION_ARGUMENT.search(source) and re.search(r'\barguments?\b', source, re.I):
+        result = re.sub(r'\b(?:lập luận|cuộc tranh luận|lý lẽ)\b',
+                        lambda m: 'Đối số' if m[0][0].isupper() else 'đối số', result, flags=re.I)
+        if re.search(r'\bfunctions?\b', source, re.I):
+            term = 'các hàm' if re.search(r'\bfunctions\b', source, re.I) else 'hàm'
+            result = re.sub(r'\b(?:các )?chức năng\b',
+                            lambda m: term.capitalize() if m[0][0].isupper() else term, result, flags=re.I)
+            result = re.sub(r'\b(?:cung cấp|đưa ra)(?=\s+(?:(?:một|các|những)\s+)?đối số\b)',
+                            lambda m: 'Truyền' if m[0][0].isupper() else 'truyền', result, flags=re.I)
     if re.search(r'\bAPI requests?\b', source):
         result = re.sub(r'\bAPI yêu cầu\b', 'yêu cầu API', result, flags=re.I)
     if re.search(r'\b(?:software |project )?requirements\b', source, re.I):

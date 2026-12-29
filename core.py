@@ -13,7 +13,8 @@ import time
 import unicodedata
 from pathlib import Path
 from paths import HOME_DIR
-from meeting_language import (clean_recognized_segment, name_pattern, normalize_recognized_names,
+from meeting_language import (LINGERING_CONNECTOR, can_join_caption, clean_recognized_segment, join_caption,
+                              name_pattern, normalize_recognized_names,
                               prefer_neutral_address, prepare_meeting_english, prepare_written_vietnamese,
                               protected_names, recognized_name_matches, refine_meeting_vietnamese,
                               refine_written_english, speech_hotwords, translation_terms)
@@ -304,45 +305,87 @@ class TextTranslator:
         return (distinct[0], distinct[1:]) if distinct else ('', ())
 
 
+@dataclasses.dataclass(frozen=True)
+class SpeechResult:
+    text: str
+    score: float
+    needs_review: bool
+    repaired_loop: bool
+
+
 class LocalModels:
     def __init__(self, status=lambda _: None, quality='fast'):
-        from faster_whisper import WhisperModel
         self.quality = quality
         asr_dir = 'asr-base' if quality == 'fast' else 'asr-small'
         for d in [asr_dir, 'en-vi']:
             if not (model_directory(d) / 'model.bin').is_file():
                 raise RuntimeError(f'Thiếu mô hình {d}. Giữ thư mục models cạnh ClearBridge.exe.')
         status('Đang nạp nhận dạng tiếng Anh trên CPU…')
-        self.asr = WhisperModel(str(model_directory(asr_dir)), device='cpu',
-                                compute_type='int8', cpu_threads=4, num_workers=1,
-                                local_files_only=True)
+        self.asr = self._load_recognizer(model_directory(asr_dir))
+        small = model_directory('asr-small')
+        self.recovery_model_path = small if quality == 'fast' and (small / 'model.bin').is_file() else None
+        self.recovery_model = None
         status('Đang nạp bộ dịch Anh → Việt…')
         self.text_model = TextTranslator('en-vi')
         self.cache = self.text_model.cache
 
-    def recognize(self, audio, prompt='', names=()):
-        segments, _ = self.asr.transcribe(
-            audio, language='en', task='transcribe', beam_size=1, best_of=1,
+    @staticmethod
+    def _load_recognizer(path):
+        from faster_whisper import WhisperModel
+        return WhisperModel(str(path), device='cpu', compute_type='int8', cpu_threads=4,
+                            num_workers=1, local_files_only=True)
+
+    def recognize(self, audio, prompt='', names=(), *, final=False, retry=True):
+        primary = self._speech_pass(audio, speech_hotwords(prompt, names, final=final, include_names=final), names)
+        result = primary
+        if final and retry and (not primary.text or primary.needs_review or primary.repaired_loop
+                                or not can_join_caption(primary.text) and primary.text.endswith(('...', '…'))):
+            # A second reading is bounded to one pass, and has no name bias.
+            alternate = self._speech_pass(audio, speech_hotwords(prompt, names, final=True), names, recovery=True)
+            minimum = primary.score - 0.12 if primary.repaired_loop else primary.score + 0.05
+            if (alternate.text and not alternate.needs_review and not alternate.repaired_loop
+                    and (not primary.text or alternate.score >= minimum)):
+                result = alternate
+        incomplete = final and result.text.endswith(('...', '…'))
+        return result.text, bool(result.text and (result.needs_review or result.repaired_loop or incomplete))
+
+    def _speech_pass(self, audio, hotwords, names, *, recovery=False):
+        # On six to eight seconds of audio, hundreds of generated tokens are usually a decoder loop.
+        seconds = len(audio) / RATE if audio is not None else 0
+        recognizer = self.asr
+        if recovery and getattr(self, 'recovery_model_path', None):
+            if self.recovery_model is None:
+                self.recovery_model = self._load_recognizer(self.recovery_model_path)
+            recognizer = self.recovery_model
+        segments, _ = recognizer.transcribe(
+            audio, language='en', task='transcribe', beam_size=3 if recovery else 1, best_of=1,
             temperature=0, condition_on_previous_text=False, vad_filter=False,
-            hotwords=speech_hotwords(prompt, names), word_timestamps=False,
+            hotwords=hotwords, word_timestamps=False,
+            max_new_tokens=max(24, min(128, math.ceil(seconds * 12) + 12)),
+            repetition_penalty=1.06 if recovery else 1.03, no_repeat_ngram_size=5 if recovery else 0,
             no_speech_threshold=0.6, log_prob_threshold=-1.0,
             compression_ratio_threshold=2.4, suppress_blank=True)
         items = []
+        repaired_loop = False
         known_name = name_pattern(names) if names else None
         for segment in segments:
-            text = clean_recognized_segment(segment.text)
-            if not text:
+            raw = segment.text.strip()
+            text = clean_recognized_segment(raw)
+            repaired_loop |= text != raw and len(raw.split()) >= 4
+            if not text or re.fullmatch(r'(?:and|or|but|the)[ .…]*', text, re.I):
                 continue
             isolated_name = known_name and known_name.fullmatch(text.strip(' ,.!?…'))
             if isolated_name and segment.avg_logprob < -0.7 and segment.no_speech_prob >= 0.45:
                 continue
             items.append((text, segment.avg_logprob, bool(isolated_name and segment.no_speech_prob >= 0.45)))
-        text = clean_recognized_segment(' '.join(text for text, _, _ in items))
+        combined = ' '.join(text for text, _, _ in items)
+        text = clean_recognized_segment(combined)
+        repaired_loop |= text != combined
         if not text:
-            return '', False
-        uncertain = (any(weak for _, _, weak in items) or
-                     sum(score for _, score, _ in items) / len(items) < -0.7)
-        return normalize_recognized_names(text, names), uncertain
+            return SpeechResult('', -math.inf, True, repaired_loop)
+        score = sum(score for _, score, _ in items) / len(items)
+        return SpeechResult(normalize_recognized_names(text, names), score,
+                            score < -0.7 or any(weak for _, _, weak in items), repaired_loop)
 
     def translate(self, text, names=(), recent=()):
         prepared = prepare_meeting_english(text, recent)
@@ -374,7 +417,7 @@ class Pipeline:
         self.previous = ''
         self.start_time = time.monotonic()
         # Include speech just below the VAD threshold before the first voiced frame.
-        self.pre = collections.deque(maxlen=15 if quiet else 7)
+        self.pre = collections.deque(maxlen=18 if quiet else 7)
         self.frames = []
         self.pending = np.empty(0, np.float32)
         self.silence = self.spoken = self.since_decode = 0
@@ -383,6 +426,7 @@ class Pipeline:
         self.overlap = False
         self.latest_stamp = self.start_time
         self.utterance_elapsed = 0.0
+        self.caption_tail = None
 
     def reset_utterance(self):
         self.frames = []
@@ -396,7 +440,8 @@ class Pipeline:
             return
         t = time.monotonic()
         audio = np.concatenate(self.frames)
-        text, uncertain = self.models.recognize(audio, self.hints, self.names)
+        text, uncertain = self.models.recognize(audio, self.hints, self.names, final=final,
+                                                retry=final and self.sink.seconds < 0.65)
         if self.overlap:
             text = strip_overlap(self.previous, text)
         if not text:
@@ -407,15 +452,40 @@ class Pipeline:
             return
         if text == self.last_source and not final:
             return
-        translated = self.models.translate(text, self.names, self.recent)
-        self.last_source = text
-        self.on_caption(Caption(self.id, text, translated, final, self.utterance_elapsed,
-                                time.monotonic()-t,
-                                max(0, time.monotonic()-self.latest_stamp), uncertain))
+        caption_id, elapsed = self.id, self.utterance_elapsed
         if final:
             self.previous = text
+            if self.caption_tail:
+                earlier, deadline = self.caption_tail
+                joined = join_caption(earlier.source, text) if elapsed <= deadline else ''
+                if joined:
+                    if self.last_source:
+                        self.on_caption(Caption(self.id, '', '', True, elapsed, 0, 0, True))
+                    caption_id, elapsed, text = earlier.id, earlier.elapsed, joined
+                    uncertain = earlier.uncertain or uncertain
+                    self.caption_tail = None
+                else:
+                    self._flush_caption_tail()
+        translated = self.models.translate(text, self.names, self.recent)
+        self.last_source = text
+        caption = Caption(caption_id, text, translated, final, elapsed, time.monotonic()-t,
+                          max(0, time.monotonic()-self.latest_stamp), uncertain)
+        if final and can_join_caption(text):
+            self.caption_tail = (caption, self.latest_stamp - self.start_time + 1.1)
+            self.on_caption(dataclasses.replace(caption, final=False))
+            return
+        self.on_caption(caption)
+        if final:
             if not uncertain:
                 self.recent.append(text)
+
+    def _flush_caption_tail(self):
+        if self.caption_tail:
+            caption, _ = self.caption_tail
+            self.caption_tail = None
+            self.on_caption(caption)
+            if not caption.uncertain:
+                self.recent.append(caption.source)
 
     def feed(self, audio, stamp):
         self.pending = np.concatenate([self.pending, audio])
@@ -428,6 +498,8 @@ class Pipeline:
             frame = np.clip(frame * self.gain, -1, 1).astype(np.float32)
             voice = self.vad(frame) > (0.27 if self.quiet else 0.45)
             if not self.frames:
+                if self.caption_tail and self.latest_stamp - self.start_time > self.caption_tail[1]:
+                    self._flush_caption_tail()
                 self.pre.append(frame)
                 if voice:
                     self.id += 1
@@ -441,10 +513,11 @@ class Pipeline:
                 self.silence = 0 if voice else self.silence + 1
                 self.since_decode += 1
                 max_frames = 188 if self.fast else 250  # 6 or 8 seconds, always bounded.
-                if self.silence >= 14 or len(self.frames) >= max_frames:
-                    hard_cut = self.silence < 14
+                pause_frames = 25 if LINGERING_CONNECTOR.search(self.last_source) else 17
+                if self.silence >= pause_frames or len(self.frames) >= max_frames:
+                    hard_cut = self.silence < pause_frames
                     self._decode(final=True)
-                    tail = self.frames[-12:] if hard_cut else []
+                    tail = self.frames[-18:] if hard_cut else []
                     self.reset_utterance()
                     if tail:
                         self.id += 1
@@ -461,7 +534,9 @@ class Pipeline:
             audio, stamp, lost = self.sink.get()
             if lost:
                 # Close the old row before declaring the gap; do not join unrelated speech.
+                self._flush_caption_tail()
                 self._decode(final=True)
+                self._flush_caption_tail()
                 self.reset_utterance()
                 self.pending = np.empty(0, np.float32)
                 self.pre.clear()
@@ -473,9 +548,12 @@ class Pipeline:
                 # WASAPI can stop emitting packets when nothing plays. Finish the
                 # last phrase without waiting for another application to make sound.
                 self.feed(np.zeros(8192, np.float32), time.monotonic())
+            elif self.caption_tail and time.monotonic() - self.start_time > self.caption_tail[1]:
+                self._flush_caption_tail()
             if self.sink.closed and audio is None:
                 break
         self._decode(final=True)
+        self._flush_caption_tail()
 
     def stop(self):
         self.stop_event.set()
